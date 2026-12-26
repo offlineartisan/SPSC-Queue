@@ -97,7 +97,6 @@ struct StackBuffer {
 
   explicit StackBuffer(const std::size_t capacity,
                        const Allocator &allocator = Allocator()) {
-    (void)allocator;
     if (capacity) {
       throw std::invalid_argument(
           "Capacity in constructor is ignored for stack allocations");
@@ -161,9 +160,9 @@ public:
   explicit SPSCQueue(const std::size_t capacity = 0,
                      const Allocator &allocator = Allocator())
       : base_type(capacity, allocator),
-        writer_{0, 0, base_type::buffer_.data() + base_type::padding,
+        writer_{0, 0, ring_data(),
                 base_type::capacity_},
-        reader_{0, 0, base_type::buffer_.data() + base_type::padding,
+        reader_{0, 0, ring_data(),
                 base_type::capacity_} {}
 
   ~SPSCQueue() = default;
@@ -300,16 +299,25 @@ public:
   }
 
 private:
-  [[nodiscard]] T &writer_slot(std::size_t index) noexcept {
-    if constexpr (is_stack_v) {
+  // Heap-backed bool queues use vector<bool> proxy references.
+  [[nodiscard]] T *ring_data() noexcept {
+    if constexpr (is_stack_v || std::same_as<T, bool>) {
+      return nullptr;
+    } else {
+      return base_type::buffer_.data() + base_type::padding;
+    }
+  }
+
+  [[nodiscard]] decltype(auto) writer_slot(std::size_t index) noexcept {
+    if constexpr (is_stack_v || std::same_as<T, bool>) {
       return base_type::buffer_[index + base_type::padding];
     } else {
       return writer_.dataCache_[index];
     }
   }
 
-  [[nodiscard]] T &reader_slot(std::size_t index) noexcept {
-    if constexpr (is_stack_v) {
+  [[nodiscard]] decltype(auto) reader_slot(std::size_t index) noexcept {
+    if constexpr (is_stack_v || std::same_as<T, bool>) {
       return base_type::buffer_[index + base_type::padding];
     } else {
       return reader_.dataCache_[index];
@@ -325,10 +333,8 @@ private:
   }
 
   template <typename U>
-    requires(std::same_as<T, std::remove_cvref_t<U>> &&
-             std::assignable_from<T &, U &&>)
-  void write_value(std::size_t writeIndex,
-                   U &&val) noexcept(std::is_nothrow_assignable_v<T &, U &&>) {
+    requires(std::same_as<T, U>)
+  void write_value(std::size_t writeIndex, U &&val) noexcept(nothrow_v) {
     writer_slot(writeIndex) = std::forward<U>(val);
   }
 
